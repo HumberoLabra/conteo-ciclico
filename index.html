@@ -64,6 +64,15 @@ button.sm{width:auto;padding:6px 12px;font-size:15px}
 .res div{padding:9px 4px;border-bottom:1px solid var(--line);font-size:14px;cursor:pointer}
 .pend{font-size:14px}
 .pend .okk{color:var(--ok)}
+.pi{display:flex;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}
+.pi:last-child{border-bottom:0}
+.pi .d{flex:1;min-width:0}
+.pi .t{font-size:15px;font-weight:600}
+.pi .c{font-size:13px;color:var(--mut)}
+.pi .n{font-size:20px;font-weight:700;min-width:44px;text-align:center;border:1px solid var(--line);border-radius:8px;padding:4px 6px;cursor:pointer}
+.pi.ok .n{background:#e7f6ec;border-color:#9fd5b2;color:var(--ok)}
+.pi.no .n{color:#b0b7bf}
+.chip{display:inline-block;font-size:12px;font-weight:700;padding:2px 8px;border-radius:10px;background:#e7f6ec;color:var(--ok)}
 </style>
 </head>
 <body>
@@ -87,21 +96,26 @@ button.sm{width:auto;padding:6px 12px;font-size:15px}
       <div><label class="f">Conteo</label><select id="selConteo"><option value="1">1º conteo</option><option value="2">2º conteo</option><option value="3">3º conteo</option></select></div>
     </div>
     <label class="f">Nombre de quien cuenta</label><input id="inNombre" autocomplete="name">
+    <div id="boxLiga">
+      <label class="f">2º o 3º conteo: pega aquí la liga que mandó oficina</label>
+      <input id="inLiga" placeholder="https://…#t=…&amp;m=…&amp;c=…&amp;l=…" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div id="ligaInfo" class="mut" style="margin-top:4px"></div>
+    </div>
     <div id="inicioMsg"></div>
     <button id="btnEmpezar" style="margin-top:14px">Empezar conteo</button>
   </div>
-  <p class="mut">Cuenta primero todo el mueble y después la trastienda. Tus lecturas se guardan en el celular aunque se cierre la página.</p>
+  <p class="mut"><b>1º conteo:</b> escanea todo lo del mueble, en cualquier orden (la caja de trastienda de ese mueble cuenta como parte del mueble).<br><b>2º y 3º conteo:</b> solo se cuentan los artículos de la lista que manda oficina.<br>Tus lecturas se guardan en el celular aunque se cierre la página.</p>
 </div>
 
 <!-- CONTEO -->
 <div id="vConteo" class="hidden">
   <div class="card hidden" id="cardPend">
-    <b>Artículos por recontar</b> <span class="mut" id="pendInfo"></span>
+    <div class="tot"><b style="color:var(--txt,#1b1f24)">Artículos a contar</b><span id="pendInfo"></span></div>
+    <div class="mut" style="margin-bottom:4px">Cuenta solo estos artículos. Toca el número para escribir la cantidad.</div>
     <div class="pend" id="pendList"></div>
   </div>
   <div class="card">
-    <div class="seg" id="segZona"><button data-z="mueble" class="on">Mueble</button><button data-z="trastienda">Trastienda</button></div>
-    <div style="margin-top:10px" id="reader" class="hidden"></div>
+    <div id="reader" class="hidden"></div>
     <div class="row" style="margin-top:10px">
       <button id="btnCam">Encender cámara</button>
     </div>
@@ -113,7 +127,7 @@ button.sm{width:auto;padding:6px 12px;font-size:15px}
     </div>
     <div id="last"></div>
   </div>
-  <div class="card">
+  <div class="card" id="cardLista">
     <div class="tot"><span id="totArt"></span><span id="totPz"></span></div>
     <div id="lista"></div>
   </div>
@@ -191,23 +205,46 @@ function buscarTexto(q){
 // ---------- Estado ----------
 let S=ls.get(LS);   // conteo en curso
 let PREF=ls.get(LS_PREF)||{};
-let zona="mueble";
+// Conteos guardados con la versión anterior (mueble + trastienda) pasan a una sola cantidad
+if(S&&S.items) for(const i of Object.values(S.items)) if(i.cant==null){ i.cant=(i.mueble||0)+(i.trastienda||0); delete i.mueble; delete i.trastienda; }
+const enLista=()=>!!(S&&S.conteo>1&&S.pendientes&&S.pendientes.length);
 const save=()=>ls.set(LS,S);
 
 // Parámetros por liga: #t=2&m=5&c=2&l=PD10-0001,PD10-0002
-function leerLiga(){
-  const h=new URLSearchParams(location.hash.slice(1)); const o={};
+function leerLiga(txt){
+  txt = txt==null ? location.hash : String(txt).trim();
+  const i=txt.indexOf("#"); if(i>=0) txt=txt.slice(i+1);
+  const h=new URLSearchParams(txt); const o={};
   if(h.get("t")!=null) o.t=h.get("t"); if(h.get("m")!=null) o.m=h.get("m"); if(h.get("c")!=null) o.c=h.get("c");
-  if(h.get("l")) o.l=h.get("l").split(",").map(s=>s.trim()).filter(Boolean);
+  if(h.get("l")) o.l=h.get("l").split(",").map(s=>s.trim()).filter(Boolean).slice(0,500);
+  if(o.t!=null && !TIENDAS.some(x=>String(x[0])===String(o.t))) delete o.t;
+  if(o.m!=null && !/^\d{1,4}$/.test(o.m)) delete o.m;
+  if(o.c!=null && !/^[123]$/.test(o.c)) delete o.c;
   return o;
 }
-const LIGA=leerLiga();
+let LIGA=leerLiga();
 
 // ---------- Inicio ----------
 $("selTienda").innerHTML='<option value="">Elige tu tienda</option>'+TIENDAS.map(([a,n])=>`<option value="${a}">${a} · ${n}</option>`).join("");
 $("selTienda").value = LIGA.t ?? PREF.t ?? "";
 $("inMueble").value = LIGA.m ?? "";
 $("selConteo").value = LIGA.c ?? "1";
+function aplicarLiga(o){
+  LIGA=o;
+  if(o.t!=null) $("selTienda").value=o.t;
+  if(o.m!=null) $("inMueble").value=o.m;
+  if(o.c!=null) $("selConteo").value=o.c;
+  mostrarLiga();
+}
+function mostrarLiga(){
+  const c=$("selConteo").value, n=(LIGA.l||[]).length;
+  $("boxLiga").classList.toggle("hidden", c==="1");
+  $("ligaInfo").innerHTML = c==="1" ? "" : n ? `<span class="chip">✓ Lista cargada: ${n} artículos · tienda ${esc(LIGA.t)} · mueble ${esc(LIGA.m)}</span>` : "Sin lista todavía. Abre la liga que mandó oficina o pégala aquí.";
+}
+$("inLiga").addEventListener("input",()=>{ const o=leerLiga($("inLiga").value); if(o.l&&o.l.length){ aplicarLiga(o); $("inLiga").value=""; } else mostrarLiga(); });
+$("selConteo").addEventListener("change",mostrarLiga);
+window.addEventListener("hashchange",()=>{ const o=leerLiga(); if(o.l||o.t!=null){ aplicarLiga(o); } });
+mostrarLiga();
 $("inNombre").value = PREF.nombre || "";
 function nombreTienda(a){ const t=TIENDAS.find(x=>String(x[0])===String(a)); return t?t[1]:""; }
 
@@ -223,29 +260,26 @@ $("btnDescartar").onclick=()=>confirmar("¿Descartar el conteo sin terminar?","S
 $("btnEmpezar").onclick=()=>{
   const t=$("selTienda").value, m=$("inMueble").value.trim(), c=$("selConteo").value, n=$("inNombre").value.trim();
   if(t===""||m===""||!n){ $("inicioMsg").innerHTML='<div class="last bad">Llena tienda, mueble y tu nombre.</div>'; return; }
+  const lista=(LIGA.l&&String(LIGA.t)===t&&String(Number(LIGA.m))===String(Number(m)))?LIGA.l:[];
+  if(c!=="1"&&!lista.length){ $("inicioMsg").innerHTML='<div class="last bad">Para el 2º o 3º conteo necesitas la lista de oficina de esta tienda y este mueble. Abre la liga que te mandaron o pégala arriba.</div>'; return; }
   const go=()=>{
     PREF={t,nombre:n}; ls.set(LS_PREF,PREF);
     S={almacen:Number(t),tienda:nombreTienda(t),mueble:String(Number(m)),conteo:Number(c),contador:n,
-       inicio:new Date().toISOString(),items:{},lecturas:[],pendientes:(LIGA.l&&String(LIGA.t)===t)?LIGA.l:[]};
+       inicio:new Date().toISOString(),items:{},lecturas:[],pendientes:c==="1"?[]:lista};
     save(); abrirConteo();
   };
   if(S) confirmar("Ya hay un conteo sin terminar","Si empiezas otro se borrará el anterior.","Empezar nuevo",go); else go();
 };
 
 // ---------- Conteo ----------
-function abrirConteo(){ hdr(); mostrar("vConteo"); render(); }
-document.querySelectorAll("#segZona button").forEach(b=>b.onclick=()=>{
-  zona=b.dataset.z;
-  document.querySelectorAll("#segZona button").forEach(x=>{x.classList.toggle("on",x===b); x.classList.toggle("tras",x.dataset.z==="trastienda");});
-  if(S) render();
-});
+function abrirConteo(){ hdr(); $("last").innerHTML=""; mostrar("vConteo"); render(); }
 
 function clave(p){ return p.art ? p.art : "CB:"+p.cb; }
 function sumar(p, cant, origen){
   const k=clave(p);
-  const it=S.items[k]||(S.items[k]={art:p.art||"",cb:p.cb||"",desc:p.desc||"",leido:p.leido||p.cb||"",mueble:0,trastienda:0,desconocido:!p.art});
-  it[zona]=Math.max(0,it[zona]+cant);
-  S.lecturas.push({h:new Date().toISOString(),cb:p.leido||p.cb||"",art:p.art||"",zona,cant,origen});
+  const it=S.items[k]||(S.items[k]={art:p.art||"",cb:p.cb||"",desc:p.desc||"",leido:p.leido||p.cb||"",cant:0,desconocido:!p.art});
+  it.cant=Math.max(0,it.cant+cant);
+  S.lecturas.push({h:new Date().toISOString(),cb:p.leido||p.cb||"",art:p.art||"",cant,origen});
   S.ultimo=k; save(); render();
   return it;
 }
@@ -272,13 +306,18 @@ function procesarCodigo(code, origen){
   const pedir=$("chkCant").checked;
   const aplicar=p=>{
     if(pedir) pedirCantidad(p,origen); else { const it=sumar(p,1,origen); beep(true);
-      feedback("ok",`<b>${esc(p.desc||"Código no registrado")}</b><br>${zonaTxt()} · ahora ${it[zona]} pz`); }
+      feedback("ok",`<b>${esc(p.desc||"Código no registrado")}</b><br>ahora ${it.cant} pz`); }
   };
+  if(enLista()){
+    const L=hits.filter(h=>S.pendientes.includes(h.art));
+    if(!L.length){ beep(false); feedback("bad",`<b>No está en la lista del ${S.conteo}º conteo</b><br>${esc(hits.length?hits[0].desc:"Código "+code)}. No se cuenta.`); return; }
+    if(L.length===1) aplicar({...L[0],leido:code}); else elegir(L.map(h=>({...h,leido:code})),"Este código está en varios artículos. ¿Cuál es?",aplicar);
+    return;
+  }
   if(hits.length===1) aplicar({...hits[0],leido:code});
   else if(hits.length>1) elegir(hits.map(h=>({...h,leido:code})),"Este código está en varios artículos. ¿Cuál es?",aplicar);
-  else { beep(false); confirmar("Código no encontrado",`El código ${esc(code)} no está en el catálogo. ¿Lo registro de todos modos para que oficina lo revise?`,"Registrar",()=>{ const it=sumar({cb:code,leido:code,art:"",desc:""},1,origen); feedback("warn",`<b>Código ${esc(code)} registrado sin artículo</b><br>${zonaTxt()} · ${it[zona]} pz`); }); }
+  else { beep(false); confirmar("Código no encontrado",`El código ${esc(code)} no está en el catálogo. ¿Lo registro de todos modos para que oficina lo revise?`,"Registrar",()=>{ const it=sumar({cb:code,leido:code,art:"",desc:""},1,origen); feedback("warn",`<b>Código ${esc(code)} registrado sin artículo</b><br>${it.cant} pz`); }); }
 }
-const zonaTxt=()=>zona==="mueble"?"Mueble":"Trastienda";
 
 $("btnManual").onclick=manual;
 $("inManual").onkeydown=e=>{ if(e.key==="Enter"){ e.preventDefault(); manual(); } };
@@ -286,22 +325,23 @@ function manual(){
   const q=$("inManual").value.trim(); if(!q) return;
   $("inManual").value="";
   if(/^\d{4,}$/.test(q)) return procesarCodigo(q,"teclado");
-  const r=buscarTexto(q);
+  let r=buscarTexto(q);
+  if(enLista()){ const n=r.length; r=r.filter(p=>S.pendientes.includes(p.art)); if(!r.length){ feedback("bad",n?`Ese artículo no está en la lista del ${S.conteo}º conteo.`:"No encontré artículos con ese nombre."); return; } }
   if(!r.length){ feedback("bad","No encontré artículos con ese nombre."); return; }
-  elegir(r,"Elige el artículo", p=>{ if($("chkCant").checked) pedirCantidad(p,"busqueda"); else { const it=sumar(p,1,"busqueda"); feedback("ok",`<b>${esc(p.desc)}</b><br>${zonaTxt()} · ahora ${it[zona]} pz`);} });
+  elegir(r,"Elige el artículo", p=>{ if($("chkCant").checked) pedirCantidad(p,"busqueda"); else { const it=sumar(p,1,"busqueda"); beep(true); feedback("ok",`<b>${esc(p.desc)}</b><br>ahora ${it.cant} pz`);} });
 }
 
 // Lista
 function render(){
   const its=Object.entries(S.items);
-  const pzM=its.reduce((s,[,i])=>s+i.mueble,0), pzT=its.reduce((s,[,i])=>s+i.trastienda,0);
+  const pz=its.reduce((s,[,i])=>s+i.cant,0);
   $("totArt").textContent=`${its.length} artículos`;
-  $("totPz").textContent=`Mueble ${pzM} · Trastienda ${pzT}`;
+  $("totPz").textContent=`${pz} piezas`;
   const ord=its.sort((a,b)=>a[0]===S.ultimo?-1:b[0]===S.ultimo?1:String(a[1].desc).localeCompare(String(b[1].desc)));
   $("lista").innerHTML = ord.length ? ord.map(([k,i])=>`
     <div class="it" data-k="${esc(k)}"><div class="d"><div class="t">${esc(i.desc||"Código "+i.leido)}</div>
-      <div class="c">${esc(i.art||"sin artículo")} · ${esc(i.leido||i.cb)}${i.trastienda?` <span class="badge tras">trastienda ${i.trastienda}</span>`:""}${i.mueble?` <span class="badge">mueble ${i.mueble}</span>`:""}</div></div>
-      <div><div class="q"><button class="sec" data-a="-">−</button><span data-a="e">${i[zona]}</span><button data-a="+">+</button></div><div class="mut" style="text-align:center;font-size:11px">${zonaTxt()}</div></div></div>`).join("")
+      <div class="c">${esc(i.art||"sin artículo")} · ${esc(i.leido||i.cb)}</div></div>
+      <div class="q"><button class="sec" data-a="-">−</button><span data-a="e">${i.cant}</span><button data-a="+">+</button></div></div>`).join("")
     : '<div class="mut">Todavía no hay lecturas.</div>';
   $("lista").querySelectorAll(".it").forEach(el=>{
     const k=el.dataset.k;
@@ -309,16 +349,19 @@ function render(){
     el.querySelector('[data-a="-"]').onclick=()=>{ S.ultimo=k; sumar(S.items[k],-1,"boton"); };
     el.querySelector('[data-a="e"]').onclick=()=>pedirCantidad(S.items[k],"edicion",true);
   });
-  // pendientes (2º y 3º conteo)
-  const P=S.pendientes||[];
+  // 2º y 3º conteo: lista de números de parte a contar
+  const P=enLista()?S.pendientes:[];
   $("cardPend").classList.toggle("hidden",!P.length);
+  $("cardLista").classList.toggle("hidden",!!P.length);
   if(P.length){
     const hechos=P.filter(a=>S.items[a]).length;
-    $("pendInfo").textContent=`${hechos} de ${P.length} leídos`;
-    $("pendList").innerHTML=P.map(a=>{const c=porArt[a]; const ok=!!S.items[a]; return `<div class="${ok?"okk":""}">${ok?"✓":"○"} ${esc(c?c.desc:a)}</div>`;}).join("");
+    $("pendInfo").innerHTML=`<span class="chip">${hechos} de ${P.length} contados</span>`;
+    const ord=[...P].sort((a,b)=>(!!S.items[a])-(!!S.items[b]));
+    $("pendList").innerHTML=ord.map(a=>{const c=porArt[a]||{art:a,cb:"",desc:"Artículo "+a}; const i=S.items[a];
+      return `<div class="pi ${i?"ok":"no"}" data-a="${esc(a)}"><div class="d"><div class="t">${esc(c.desc)}</div><div class="c">${esc(a)}${c.cb?" · "+esc(c.cb):" · sin código de barras"}</div></div><div class="n">${i?i.cant:"—"}</div></div>`;}).join("");
+    $("pendList").querySelectorAll(".pi").forEach(el=>{ const a=el.dataset.a; const c=porArt[a]||{art:a,cb:"",desc:"Artículo "+a};
+      el.querySelector(".n").onclick=()=>pedirCantidad(S.items[a]||c,"edicion",true); });
   }
-  // mantener zona visible
-  document.querySelectorAll("#lista .q span").forEach(s=>s.title=zonaTxt());
 }
 
 // ---------- Modales (sin alert/confirm del navegador) ----------
@@ -334,13 +377,13 @@ function elegir(lista,tit,fn){
   $("modalBox").querySelectorAll(".res div").forEach(d=>d.onclick=()=>{cerrar(); fn(lista[Number(d.dataset.i)]);});
 }
 function pedirCantidad(p,origen,editar){
-  const k=clave(p), actual=S.items[k]?S.items[k][zona]:0;
-  modal(`<h3>${esc(p.desc||"Código "+(p.leido||p.cb))}</h3><div class="mut">${zonaTxt()} · ${editar?"escribe el total contado":"¿cuántas piezas agrego?"}</div>
+  const k=clave(p), actual=S.items[k]?S.items[k].cant:0;
+  modal(`<h3>${esc(p.desc||"Código "+(p.leido||p.cb))}</h3><div class="mut">${editar?"escribe el total contado":"¿cuántas piezas agrego?"}</div>
     <input id="mCant" type="number" inputmode="numeric" min="0" value="${editar?actual:""}" style="margin-top:10px;font-size:22px">
     <div class="row" style="margin-top:12px"><button class="sec" id="mNo">Cancelar</button><button id="mSi">Guardar</button></div>`);
-  setTimeout(()=>$("mCant").focus(),50);
+  setTimeout(()=>{ const e=$("mCant"); if(e) e.focus(); },50);
   const ok=()=>{ const v=parseInt($("mCant").value,10); if(isNaN(v)||v<0) return; cerrar();
-    const it=sumar(p, editar? v-actual : v, origen); beep(true); feedback("ok",`<b>${esc(p.desc||"Código "+(p.leido||p.cb))}</b><br>${zonaTxt()} · ahora ${it[zona]} pz`); };
+    const it=sumar(p, editar? v-actual : v, origen); beep(true); feedback("ok",`<b>${esc(p.desc||"Código "+(p.leido||p.cb))}</b><br>ahora ${it.cant} pz`); };
   $("mNo").onclick=cerrar; $("mSi").onclick=ok; $("mCant").onkeydown=e=>{if(e.key==="Enter")ok();};
 }
 
@@ -348,7 +391,7 @@ function pedirCantidad(p,origen,editar){
 let scanner=null, camOn=false, ultCod="", ultHora=0;
 $("btnCam").onclick=async()=>{
   if(camOn){ await apagarCam(); return; }
-  prepararSonido();
+  prepararSonido(); ultCod=""; ultHora=0;
   try{
     if(!scanner){
       const F=Html5QrcodeSupportedFormats;
@@ -374,13 +417,15 @@ const pad=n=>String(n).padStart(2,"0");
 function generarArchivo(){
   const fin=new Date(); S.fin=fin.toISOString(); save();
   const fecha=`${fin.getFullYear()}-${pad(fin.getMonth()+1)}-${pad(fin.getDate())}`, hora=`${pad(fin.getHours())}:${pad(fin.getMinutes())}`;
-  const H=["Fecha","Hora fin","Almacén","Tienda","Mueble","Conteo","Contador","Artículo","Código leído","Descripción","Piezas mueble","Piezas trastienda","Total contado","Nota"];
+  const H=["Fecha","Hora fin","Almacén","Tienda","Mueble","Conteo","Contador","Artículo","Código leído","Descripción","Total contado","Nota"];
   const aoa=[H];
-  for(const i of Object.values(S.items).sort((a,b)=>String(a.desc).localeCompare(String(b.desc))))
-    aoa.push([fecha,hora,S.almacen,S.tienda,Number(S.mueble),S.conteo,S.contador,i.art,i.leido||i.cb,i.desc,i.mueble,i.trastienda,i.mueble+i.trastienda,i.desconocido?"Código no encontrado en catálogo":""]);
-  const lec=[["Hora","Zona","Código","Artículo","Cantidad","Origen"],...S.lecturas.map(l=>{const d=new Date(l.h);return [`${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`,l.zona,l.cb,l.art,l.cant,l.origen];})];
+  const filas=Object.values(S.items).map(i=>[i.art,i.leido||i.cb,i.desc,i.cant,i.desconocido?"Código no encontrado en catálogo":""]);
+  // 2º y 3º conteo: los artículos de la lista que no se encontraron van con cero
+  for(const a of (S.pendientes||[])) if(!S.items[a]){ const c=porArt[a]||{cb:"",desc:""}; filas.push([a,"",c.desc,0,"De la lista: no se encontró"]); }
+  for(const f of filas.sort((a,b)=>String(a[2]).localeCompare(String(b[2])))) aoa.push([fecha,hora,S.almacen,S.tienda,Number(S.mueble),S.conteo,S.contador,...f]);
+  const lec=[["Hora","Código","Artículo","Cantidad","Origen"],...S.lecturas.map(l=>{const d=new Date(l.h);return [`${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`,l.cb,l.art,l.cant,l.origen];})];
   const wb=XLSX.utils.book_new();
-  const w1=XLSX.utils.aoa_to_sheet(aoa); w1["!cols"]=[11,7,7,16,7,7,14,12,16,40,9,9,9,24].map(w=>({wch:w}));
+  const w1=XLSX.utils.aoa_to_sheet(aoa); w1["!cols"]=[11,7,7,16,7,7,14,12,16,40,9,24].map(w=>({wch:w}));
   XLSX.utils.book_append_sheet(wb,w1,"Conteo");
   XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(lec),"Lecturas");
   const nom=`Conteo_${pad(S.almacen)}_${S.tienda.replace(/[^A-Z0-9Ñ]+/gi,"")}_M${pad(S.mueble)}_C${S.conteo}_${fecha}_${hora.replace(":","")}.xlsx`;
