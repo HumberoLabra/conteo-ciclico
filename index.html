@@ -89,22 +89,24 @@ button.sm{width:auto;padding:6px 12px;font-size:15px}
     <div class="mut" id="contInfo"></div>
     <div class="row" style="margin-top:10px"><button id="btnCont">Continuar</button><button class="danger" id="btnDescartar">Descartar</button></div>
   </div>
-  <div class="card">
+  <div class="card hidden" id="cardConfig">
+    <b>Este celular todavía no está configurado</b>
+    <div class="mut" style="margin:4px 0 10px">Pide a oficina el código QR de tu tienda y escanéalo. Solo se hace una vez.</div>
+    <button id="btnConfig">Configurar tienda</button>
+  </div>
+  <div class="card" id="cardInicio">
     <label class="f">Tienda</label><select id="selTienda"></select>
     <div class="row">
       <div><label class="f">Mueble</label><input id="inMueble" type="number" inputmode="numeric" min="0"></div>
       <div><label class="f">Conteo</label><select id="selConteo"><option value="1">1º conteo</option><option value="2">2º conteo</option><option value="3">3º conteo</option></select></div>
     </div>
     <label class="f">Nombre de quien cuenta</label><input id="inNombre" autocomplete="name">
-    <div id="boxLiga">
-      <label class="f">2º o 3º conteo: pega aquí la liga que mandó oficina</label>
-      <input id="inLiga" placeholder="https://…#t=…&amp;m=…&amp;c=…&amp;l=…" autocomplete="off" autocapitalize="off" spellcheck="false">
-      <div id="ligaInfo" class="mut" style="margin-top:4px"></div>
-    </div>
+    <div id="ofiInfo" style="margin-top:8px"></div>
     <div id="inicioMsg"></div>
     <button id="btnEmpezar" style="margin-top:14px">Empezar conteo</button>
   </div>
-  <p class="mut"><b>1º conteo:</b> escanea todo lo del mueble, en cualquier orden (la caja de trastienda de ese mueble cuenta como parte del mueble).<br><b>2º y 3º conteo:</b> solo se cuentan los artículos de la lista que manda oficina.<br>Tus lecturas se guardan en el celular aunque se cierre la página.</p>
+  <p class="mut"><b>1º conteo:</b> escanea todo lo del mueble, en cualquier orden (la caja de trastienda de ese mueble cuenta como parte del mueble).<br><b>2º y 3º conteo:</b> elige tienda, mueble y conteo; la app trae sola la lista de oficina y solo se cuentan esos artículos.<br>Tus lecturas se guardan en el celular aunque se cierre la página. El archivo que envías va cifrado: solo oficina puede abrirlo.</p>
+  <button class="sec" id="btnConfig2" style="margin-top:6px">Configurar tienda (código QR de oficina)</button>
 </div>
 
 <!-- CONTEO -->
@@ -210,41 +212,108 @@ if(S&&S.items) for(const i of Object.values(S.items)) if(i.cant==null){ i.cant=(
 const enLista=()=>!!(S&&S.conteo>1&&S.pendientes&&S.pendientes.length);
 const save=()=>ls.set(LS,S);
 
-// Parámetros por liga: #t=2&m=5&c=2&l=PD10-0001,PD10-0002
-function leerLiga(txt){
-  txt = txt==null ? location.hash : String(txt).trim();
-  const i=txt.indexOf("#"); if(i>=0) txt=txt.slice(i+1);
-  const h=new URLSearchParams(txt); const o={};
-  if(h.get("t")!=null) o.t=h.get("t"); if(h.get("m")!=null) o.m=h.get("m"); if(h.get("c")!=null) o.c=h.get("c");
-  if(h.get("l")) o.l=h.get("l").split(",").map(s=>s.trim()).filter(Boolean).slice(0,500);
-  if(o.t!=null && !TIENDAS.some(x=>String(x[0])===String(o.t))) delete o.t;
-  if(o.m!=null && !/^\d{1,4}$/.test(o.m)) delete o.m;
-  if(o.c!=null && !/^[123]$/.test(o.c)) delete o.c;
-  return o;
+// ---------- Cifrado (AES-GCM 256 de WebCrypto) ----------
+const B64={
+  en(u8){ let s=""; for(let i=0;i<u8.length;i+=0x8000) s+=String.fromCharCode.apply(null,u8.subarray(i,i+0x8000)); return btoa(s); },
+  de(t){ t=String(t).replace(/-/g,"+").replace(/_/g,"/"); while(t.length%4) t+="="; return Uint8Array.from(atob(t),c=>c.charCodeAt(0)); },
+  url(u8){ return B64.en(u8).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,""); }
+};
+const RE_CLAVE=/^CCK1\.(\d{1,3})\.([0-9a-f]{6})\.([A-Za-z0-9_-]{43})$/;
+const aad=(tipo,alm,kid)=>new TextEncoder().encode(`${tipo}|${alm}|${kid}`);
+async function llaveDe(k){ return crypto.subtle.importKey("raw",B64.de(k),"AES-GCM",false,["encrypt","decrypt"]); }
+async function cifrar(clave,alm,tipo,bytes){
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const ct=await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:aad(tipo,alm,clave.kid)},await llaveDe(clave.k),bytes);
+  return {formato:"conteo-ciclico-cifrado",v:1,tipo,alm:Number(alm),kid:clave.kid,iv:B64.en(iv),datos:B64.en(new Uint8Array(ct))};
 }
-let LIGA=leerLiga();
+async function descifrar(clave,env){
+  return crypto.subtle.decrypt({name:"AES-GCM",iv:B64.de(env.iv),additionalData:aad(env.tipo,env.alm,env.kid)},await llaveDe(clave.k),B64.de(env.datos));
+}
+
+// Claves de tienda guardadas en este celular: {alm:{kid,k}}. Se configuran escaneando el QR que muestra la página de oficina.
+const LS_CLAVES="ciclico_claves_v1";
+let CLAVES=ls.get(LS_CLAVES)||{};
+const tiendasConClave=()=>TIENDAS.filter(([a])=>CLAVES[a]);
+function llenarTiendas(){
+  const T=tiendasConClave();
+  $("selTienda").innerHTML=(T.length>1?'<option value="">Elige tu tienda</option>':"")+T.map(([a,n])=>`<option value="${a}">${a} · ${n}</option>`).join("");
+  if(T.some(([a])=>String(a)===String(PREF.t))) $("selTienda").value=String(PREF.t);
+  $("cardConfig").classList.toggle("hidden",T.length>0);
+  $("cardInicio").classList.toggle("hidden",T.length===0);
+  $("btnConfig2").classList.toggle("hidden",T.length===0);
+}
+function guardarClaveTexto(txt){
+  const m=RE_CLAVE.exec(String(txt||"").trim()); if(!m) return null;
+  const a=Number(m[1]); if(!TIENDAS.some(x=>x[0]===a)) return null;
+  CLAVES[a]={kid:m[2],k:m[3]}; ls.set(LS_CLAVES,CLAVES); PREF.t=String(a); ls.set(LS_PREF,PREF);
+  return a;
+}
+let qrScanner=null;
+async function pararQR(){ try{ if(qrScanner&&qrScanner.isScanning) await qrScanner.stop(); }catch(e){} }
+function configurar(){
+  const T=tiendasConClave();
+  modal(`<h3>Configurar tienda</h3><div class="mut">Escanea el código QR que oficina te muestra en su pantalla.</div>
+    <div id="qrReader" style="margin-top:10px"></div>
+    <input id="inClave" placeholder="o pega aquí el texto de la clave (CCK1…)" autocomplete="off" autocapitalize="off" spellcheck="false" style="margin-top:10px">
+    <div id="cfgMsg"></div>
+    ${T.length?`<div class="mut" style="margin-top:8px">Ya configuradas: ${T.map(([a,n])=>esc(a+" "+n)).join(", ")}</div>`:""}
+    <button class="sec" id="mNo" style="margin-top:10px">Cerrar</button>`);
+  const listo=a=>{ pararQR(); cerrar(); llenarTiendas(); $("selTienda").value=String(a); mostrarLista(); $("inicioMsg").innerHTML=`<div class="last ok">Listo: este celular quedó configurado para ${esc(a+" "+nombreTienda(a))}.</div>`; };
+  $("mNo").onclick=()=>{ pararQR(); cerrar(); };
+  $("inClave").addEventListener("input",()=>{ const a=guardarClaveTexto($("inClave").value); if(a!=null) listo(a); else if($("inClave").value.trim().length>=50) $("cfgMsg").innerHTML='<div class="last bad">Ese texto no es una clave válida.</div>'; });
+  prepararSonido();
+  try{
+    qrScanner=new Html5Qrcode("qrReader",{formatsToSupport:[Html5QrcodeSupportedFormats.QR_CODE],experimentalFeatures:{useBarCodeDetectorIfSupported:true},verbose:false});
+    qrScanner.start({facingMode:"environment"},{fps:10,qrbox:(w,h)=>{const q=Math.floor(Math.min(w,h)*.8);return {width:q,height:q};}},
+      txt=>{ const a=guardarClaveTexto(txt); if(a!=null){ beep(true); listo(a); } else { $("cfgMsg").innerHTML='<div class="last bad">Ese código QR no es una clave de tienda.</div>'; } },()=>{})
+      .catch(()=>{ $("cfgMsg").innerHTML='<div class="last warn">No se pudo abrir la cámara. Puedes pegar el texto de la clave.</div>'; });
+  }catch(e){ $("cfgMsg").innerHTML='<div class="last warn">No se pudo abrir la cámara. Puedes pegar el texto de la clave.</div>'; }
+}
+$("btnConfig").onclick=configurar; $("btnConfig2").onclick=configurar;
 
 // ---------- Inicio ----------
-$("selTienda").innerHTML='<option value="">Elige tu tienda</option>'+TIENDAS.map(([a,n])=>`<option value="${a}">${a} · ${n}</option>`).join("");
-$("selTienda").value = LIGA.t ?? PREF.t ?? "";
-$("inMueble").value = LIGA.m ?? "";
-$("selConteo").value = LIGA.c ?? "1";
-function aplicarLiga(o){
-  LIGA=o;
-  if(o.t!=null) $("selTienda").value=o.t;
-  if(o.m!=null) $("inMueble").value=o.m;
-  if(o.c!=null) $("selConteo").value=o.c;
-  mostrarLiga();
+llenarTiendas();
+$("inMueble").value = "";
+$("selConteo").value = "1";
+// Listas de 2º y 3º conteo que oficina publica cifradas junto con la app (recuentos.json)
+let OFI=null, OFI_EST="";
+async function cargarOficina(t){
+  OFI_EST="buscando"; OFI=null;
+  try{
+    const cl=CLAVES[t]; if(!cl){ OFI_EST="sinclave"; return; }
+    const r=await fetch("recuentos.json?v="+Date.now(),{cache:"no-store"});
+    if(!r.ok) throw 0;
+    const j=await r.json();
+    if(!j||j.formato!=="conteo-ciclico-recuentos"||!Array.isArray(j.tiendas)) throw 0;
+    const env=j.tiendas.find(x=>x&&String(x.alm)===String(t)&&x.tipo==="lista");
+    if(!env){ OFI={fecha:"",listas:[]}; OFI_EST="ok"; return; }
+    if(env.kid!==cl.kid){ OFI_EST="otraclave"; return; }
+    let o; try{ o=JSON.parse(new TextDecoder().decode(await descifrar(cl,env))); }catch(e){ OFI_EST="otraclave"; return; }
+    OFI={t:String(t),fecha:String(o.fecha||"").slice(0,10),listas:(Array.isArray(o.listas)?o.listas:[]).filter(x=>x&&/^\d{1,4}$/.test(String(x.m))&&/^[23]$/.test(String(x.c))&&Array.isArray(x.l))
+      .map(x=>({m:String(Number(x.m)),c:String(x.c),l:x.l.map(String).filter(a=>/^[A-Za-z0-9._-]{1,30}$/.test(a)).slice(0,500)}))};
+    OFI_EST="ok";
+  }catch(e){ OFI_EST="error"; }
 }
-function mostrarLiga(){
-  const c=$("selConteo").value, n=(LIGA.l||[]).length;
-  $("boxLiga").classList.toggle("hidden", c==="1");
-  $("ligaInfo").innerHTML = c==="1" ? "" : n ? `<span class="chip">✓ Lista cargada: ${n} artículos · tienda ${esc(LIGA.t)} · mueble ${esc(LIGA.m)}</span>` : "Sin lista todavía. Abre la liga que mandó oficina o pégala aquí.";
+function listaOficina(t,m,c){
+  if(!OFI||OFI.t!==String(t)||m===""||c==="1") return null;
+  return OFI.listas.find(x=>x.m===String(Number(m))&&x.c===String(c)&&x.l.length)||null;
 }
-$("inLiga").addEventListener("input",()=>{ const o=leerLiga($("inLiga").value); if(o.l&&o.l.length){ aplicarLiga(o); $("inLiga").value=""; } else mostrarLiga(); });
-$("selConteo").addEventListener("change",mostrarLiga);
-window.addEventListener("hashchange",()=>{ const o=leerLiga(); if(o.l||o.t!=null){ aplicarLiga(o); } });
-mostrarLiga();
+function fechaCorta(f){ const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(f||""); return m?`${m[3]}/${m[2]}`:""; }
+function mostrarLista(){
+  const t=$("selTienda").value, m=$("inMueble").value.trim(), c=$("selConteo").value;
+  if(c==="1"){ $("ofiInfo").innerHTML=""; return; }
+  const of=listaOficina(t,m,c);
+  $("ofiInfo").innerHTML = of ? `<span class="chip">✓ Lista de oficina${OFI.fecha?" del "+esc(fechaCorta(OFI.fecha)):""}: ${of.l.length} artículos</span>`
+    : t===""||m==="" ? '<span class="mut">Elige tienda y mueble para traer la lista de oficina.</span>'
+    : OFI_EST==="buscando" ? '<span class="mut">Buscando la lista de oficina…</span>'
+    : OFI_EST==="otraclave" ? '<div class="last bad">Oficina cambió la clave de esta tienda. Toca "Configurar tienda" y escanea el QR nuevo.</div>'
+    : OFI_EST==="error" ? '<div class="last warn">No pude traer las listas de oficina (¿sin internet?). Intenta de nuevo en un momento.</div>'
+    : `<div class="last warn">Oficina todavía no publica la lista del ${c}º conteo para este mueble. Avisa a oficina o espera unos minutos.</div>`;
+}
+async function refrescarOficina(){ const t=$("selTienda").value; if($("selConteo").value==="1"||t==="") return mostrarLista(); OFI_EST="buscando"; mostrarLista(); await cargarOficina(t); mostrarLista(); }
+$("selConteo").addEventListener("change",refrescarOficina);
+$("selTienda").addEventListener("change",refrescarOficina);
+$("inMueble").addEventListener("input",mostrarLista);
 $("inNombre").value = PREF.nombre || "";
 function nombreTienda(a){ const t=TIENDAS.find(x=>String(x[0])===String(a)); return t?t[1]:""; }
 
@@ -257,11 +326,14 @@ if(S){
 }
 $("btnCont").onclick=()=>{ abrirConteo(); };
 $("btnDescartar").onclick=()=>confirmar("¿Descartar el conteo sin terminar?","Se borrarán sus lecturas de este celular.","Descartar",()=>{ ls.del(LS); S=null; $("cardCont").classList.add("hidden"); });
-$("btnEmpezar").onclick=()=>{
+$("btnEmpezar").onclick=async()=>{
   const t=$("selTienda").value, m=$("inMueble").value.trim(), c=$("selConteo").value, n=$("inNombre").value.trim();
   if(t===""||m===""||!n){ $("inicioMsg").innerHTML='<div class="last bad">Llena tienda, mueble y tu nombre.</div>'; return; }
-  const lista=(LIGA.l&&String(LIGA.t)===t&&String(Number(LIGA.m))===String(Number(m)))?LIGA.l:[];
-  if(c!=="1"&&!lista.length){ $("inicioMsg").innerHTML='<div class="last bad">Para el 2º o 3º conteo necesitas la lista de oficina de esta tienda y este mueble. Abre la liga que te mandaron o pégala arriba.</div>'; return; }
+  $("inicioMsg").innerHTML="";
+  if(!CLAVES[t]){ $("inicioMsg").innerHTML='<div class="last bad">Esta tienda no está configurada en este celular.</div>'; return; }
+  let lista=[];
+  if(c!=="1"){ await cargarOficina(t); mostrarLista(); const of=listaOficina(t,m,c); if(of) lista=of.l;
+    if(!lista.length) return; }
   const go=()=>{
     PREF={t,nombre:n}; ls.set(LS_PREF,PREF);
     S={almacen:Number(t),tienda:nombreTienda(t),mueble:String(Number(m)),conteo:Number(c),contador:n,
@@ -414,7 +486,7 @@ async function apagarCam(){ try{ if(scanner&&camOn) await scanner.stop(); }catch
 // ---------- Archivo ----------
 let ARCHIVO=null;
 const pad=n=>String(n).padStart(2,"0");
-function generarArchivo(){
+async function generarArchivo(){
   const fin=new Date(); S.fin=fin.toISOString(); save();
   const fecha=`${fin.getFullYear()}-${pad(fin.getMonth()+1)}-${pad(fin.getDate())}`, hora=`${pad(fin.getHours())}:${pad(fin.getMinutes())}`;
   const H=["Fecha","Hora fin","Almacén","Tienda","Mueble","Conteo","Contador","Artículo","Código leído","Descripción","Total contado","Nota"];
@@ -430,7 +502,9 @@ function generarArchivo(){
   XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(lec),"Lecturas");
   const nom=`Conteo_${pad(S.almacen)}_${S.tienda.replace(/[^A-Z0-9Ñ]+/gi,"")}_M${pad(S.mueble)}_C${S.conteo}_${fecha}_${hora.replace(":","")}.xlsx`;
   const buf=XLSX.write(wb,{bookType:"xlsx",type:"array"});
-  ARCHIVO={nombre:nom,blob:new Blob([buf],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"})};
+  const cl=CLAVES[S.almacen]; if(!cl) throw new Error("sin clave");
+  const env=await cifrar(cl,S.almacen,"conteo",new Uint8Array(buf));
+  ARCHIVO={nombre:nom.replace(/\.xlsx$/,".cic"),blob:new Blob([JSON.stringify(env)],{type:"application/octet-stream"})};
   return ARCHIVO;
 }
 function bajar(){ const a=document.createElement("a"); a.href=URL.createObjectURL(ARCHIVO.blob); a.download=ARCHIVO.nombre; document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href); a.remove();},1000); }
@@ -446,7 +520,8 @@ $("btnTerminar").onclick=()=>{
   const pend=(S.pendientes||[]).filter(a=>!S.items[a]).length;
   const extra = pend ? `<br><br><b>${pend} artículos por recontar no tienen lecturas.</b> Si no encontraste piezas, se reportarán como cero.` : "";
   confirmar("¿Terminar el conteo?",`${n} artículos leídos. Lo que no escaneaste se toma como cero piezas.${extra}`,"Terminar",async()=>{
-    await apagarCam(); generarArchivo();
+    await apagarCam();
+    try{ await generarArchivo(); }catch(e){ feedback("bad","No pude cifrar el archivo: esta tienda no está configurada en este celular. Toca Configurar tienda en la pantalla de inicio."); return; }
     $("finInfo").innerHTML=`${esc(ARCHIVO.nombre)}<br>${n} artículos.`;
     mostrar("vFin"); compartir();
   });
