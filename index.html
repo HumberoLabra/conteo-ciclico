@@ -96,16 +96,13 @@ button.sm{width:auto;padding:6px 12px;font-size:15px}
   </div>
   <div class="card" id="cardInicio">
     <label class="f">Tienda</label><select id="selTienda"></select>
-    <div class="row">
-      <div><label class="f">Mueble</label><input id="inMueble" type="number" inputmode="numeric" min="0"></div>
-      <div><label class="f">Conteo</label><select id="selConteo"><option value="1">1º conteo</option><option value="2">2º conteo</option><option value="3">3º conteo</option></select></div>
-    </div>
+    <label class="f">Mueble de hoy</label><select id="selMueble"></select>
     <label class="f">Nombre de quien cuenta</label><input id="inNombre" autocomplete="name">
     <div id="ofiInfo" style="margin-top:8px"></div>
     <div id="inicioMsg"></div>
     <button id="btnEmpezar" style="margin-top:14px">Empezar conteo</button>
   </div>
-  <p class="mut"><b>1º conteo:</b> escanea todo lo del mueble, en cualquier orden (la caja de trastienda de ese mueble cuenta como parte del mueble).<br><b>2º y 3º conteo:</b> elige tienda, mueble y conteo; la app trae sola la lista de oficina y solo se cuentan esos artículos.<br>Tus lecturas se guardan en el celular aunque se cierre la página. El archivo que envías va cifrado: solo oficina puede abrirlo.</p>
+  <p class="mut"><b>1º conteo:</b> escanea todo lo del mueble, en cualquier orden (la caja de trastienda de ese mueble cuenta como parte del mueble).<br><b>2º conteo:</b> al terminar el 1º, la app te dice qué artículos recontar, y los recuentas tú mismo.<br><b>3º conteo:</b> si algo sigue con diferencia, la app pide pasar el celular a otra persona.<br>Al final se envía un solo archivo con los tres conteos.<br>Tus lecturas se guardan en el celular aunque se cierre la página. El archivo que envías va cifrado: solo oficina puede abrirlo.</p>
   <button class="sec" id="btnConfig2" style="margin-top:6px">Configurar tienda (código QR de oficina)</button>
 </div>
 
@@ -145,7 +142,7 @@ button.sm{width:auto;padding:6px 12px;font-size:15px}
     <button class="sec" id="btnBajar" style="margin-top:8px">Descargar archivo otra vez</button>
     <button class="sec" id="btnOneDrive" style="margin-top:8px">Abrir carpeta de OneDrive</button>
     <p class="mut">Sube el archivo a la carpeta de conteos de OneDrive. Si tienes dudas, también puedes mandarlo por correo o WhatsApp a oficina.</p>
-    <button class="sec" id="btnVolver" style="margin-top:8px">Regresar al conteo</button>
+    
     <button class="danger" id="btnNuevo" style="margin-top:8px">Cerrar y empezar otro conteo</button>
   </div>
 </div>
@@ -258,13 +255,13 @@ function configurar(){
     <div id="cfgMsg"></div>
     ${T.length?`<div class="mut" style="margin-top:8px">Ya configuradas: ${T.map(([a,n])=>esc(a+" "+n)).join(", ")}</div>`:""}
     <button class="sec" id="mNo" style="margin-top:10px">Cerrar</button>`);
-  const listo=a=>{ pararQR(); cerrar(); llenarTiendas(); $("selTienda").value=String(a); mostrarLista(); $("inicioMsg").innerHTML=`<div class="last ok">Listo: este celular quedó configurado para ${esc(a+" "+nombreTienda(a))}.</div>`; };
+  const listo=a=>{ pararQR(); cerrar(); llenarTiendas(); $("selTienda").value=String(a); refrescarDia(); $("inicioMsg").innerHTML=`<div class="last ok">Listo: este celular quedó configurado para ${esc(a+" "+nombreTienda(a))}.</div>`; };
   $("mNo").onclick=()=>{ pararQR(); cerrar(); };
   $("inClave").addEventListener("input",()=>{ const a=guardarClaveTexto($("inClave").value); if(a!=null) listo(a); else if($("inClave").value.trim().length>=50) $("cfgMsg").innerHTML='<div class="last bad">Ese texto no es una clave válida.</div>'; });
   prepararSonido();
   try{
     qrScanner=new Html5Qrcode("qrReader",{formatsToSupport:[Html5QrcodeSupportedFormats.QR_CODE],experimentalFeatures:{useBarCodeDetectorIfSupported:true},verbose:false});
-    qrScanner.start({facingMode:"environment"},{fps:10,qrbox:(w,h)=>{const q=Math.floor(Math.min(w,h)*.8);return {width:q,height:q};}},
+    qrScanner.start({facingMode:"environment"},{fps:10,qrbox:(w,h)=>{const q=Math.max(60,Math.floor(Math.min(w,h)*.8));return {width:q,height:q};}},
       txt=>{ const a=guardarClaveTexto(txt); if(a!=null){ beep(true); listo(a); } else { $("cfgMsg").innerHTML='<div class="last bad">Ese código QR no es una clave de tienda.</div>'; } },()=>{})
       .catch(()=>{ $("cfgMsg").innerHTML='<div class="last warn">No se pudo abrir la cámara. Puedes pegar el texto de la clave.</div>'; });
   }catch(e){ $("cfgMsg").innerHTML='<div class="last warn">No se pudo abrir la cámara. Puedes pegar el texto de la clave.</div>'; }
@@ -273,71 +270,66 @@ $("btnConfig").onclick=configurar; $("btnConfig2").onclick=configurar;
 
 // ---------- Inicio ----------
 llenarTiendas();
-$("inMueble").value = "";
-$("selConteo").value = "1";
-// Listas de 2º y 3º conteo que oficina publica cifradas junto con la app (recuentos.json)
-let OFI=null, OFI_EST="";
-async function cargarOficina(t){
-  OFI_EST="buscando"; OFI=null;
+const hoyISO=()=>{ const d=new Date(), p2=n=>String(n).padStart(2,"0"); return `${d.getFullYear()}-${p2(d.getMonth()+1)}-${p2(d.getDate())}`; };
+function fechaCorta(f){ const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(f||""); return m?`${m[3]}/${m[2]}`:""; }
+// Cíclico del día que oficina publica cifrado junto con la app (ciclico.json): muebles de hoy con artículo y existencia, sin costos
+let DIA=null, DIA_EST="";
+async function cargarDia(t){
+  DIA=null; DIA_EST="buscando";
   try{
-    const cl=CLAVES[t]; if(!cl){ OFI_EST="sinclave"; return; }
-    const r=await fetch("recuentos.json?v="+Date.now(),{cache:"no-store"});
+    const cl=CLAVES[t]; if(!cl){ DIA_EST="sinclave"; return; }
+    const r=await fetch("ciclico.json?v="+Date.now(),{cache:"no-store"});
     if(!r.ok) throw 0;
     const j=await r.json();
-    if(!j||j.formato!=="conteo-ciclico-recuentos"||!Array.isArray(j.tiendas)) throw 0;
-    const env=j.tiendas.find(x=>x&&String(x.alm)===String(t)&&x.tipo==="lista");
-    if(!env){ OFI={fecha:"",listas:[]}; OFI_EST="ok"; return; }
-    if(env.kid!==cl.kid){ OFI_EST="otraclave"; return; }
-    let o; try{ o=JSON.parse(new TextDecoder().decode(await descifrar(cl,env))); }catch(e){ OFI_EST="otraclave"; return; }
-    OFI={t:String(t),fecha:String(o.fecha||"").slice(0,10),listas:(Array.isArray(o.listas)?o.listas:[]).filter(x=>x&&/^\d{1,4}$/.test(String(x.m))&&/^[23]$/.test(String(x.c))&&Array.isArray(x.l))
-      .map(x=>({m:String(Number(x.m)),c:String(x.c),l:x.l.map(String).filter(a=>/^[A-Za-z0-9._-]{1,30}$/.test(a)).slice(0,500)}))};
-    OFI_EST="ok";
-  }catch(e){ OFI_EST="error"; }
+    if(!j||j.formato!=="conteo-ciclico-dia"||!Array.isArray(j.tiendas)) throw 0;
+    const env=j.tiendas.find(x=>x&&String(x.alm)===String(t)&&x.tipo==="dia");
+    if(!env){ DIA_EST="sinmueble"; return; }
+    if(env.kid!==cl.kid){ DIA_EST="otraclave"; return; }
+    let o; try{ o=JSON.parse(new TextDecoder().decode(await descifrar(cl,env))); }catch(e){ DIA_EST="otraclave"; return; }
+    const muebles=(Array.isArray(o.muebles)?o.muebles:[]).filter(x=>x&&/^\d{1,4}$/.test(String(x.m))&&Array.isArray(x.a))
+      .map(x=>({m:String(Number(x.m)),a:x.a.filter(y=>Array.isArray(y)&&/^[A-Za-z0-9._-]{1,30}$/.test(String(y[0]))&&isFinite(Number(y[1]))).map(y=>[String(y[0]),Number(y[1])])}));
+    DIA={t:String(t),fecha:String(o.fecha||"").slice(0,10),muebles};
+    DIA_EST = DIA.fecha!==hoyISO() ? "viejo" : !muebles.length ? "sinmueble" : "ok";
+  }catch(e){ DIA_EST="error"; }
 }
-function listaOficina(t,m,c){
-  if(!OFI||OFI.t!==String(t)||m===""||c==="1") return null;
-  return OFI.listas.find(x=>x.m===String(Number(m))&&x.c===String(c)&&x.l.length)||null;
+function mostrarDia(){
+  const ok=DIA_EST==="ok";
+  $("selMueble").innerHTML = ok ? DIA.muebles.map(x=>`<option value="${esc(x.m)}">Mueble ${esc(x.m)} · ${x.a.length} artículos</option>`).join("") : "";
+  $("selMueble").disabled=!ok; $("btnEmpezar").disabled=!ok;
+  $("ofiInfo").innerHTML = ok ? `<span class="chip">✓ Cíclico de hoy ${esc(fechaCorta(DIA.fecha))}</span>`
+    : DIA_EST==="buscando" ? '<span class="mut">Buscando el cíclico de hoy…</span>'
+    : DIA_EST==="sinclave" ? '<div class="last bad">Esta tienda no está configurada en este celular.</div>'
+    : DIA_EST==="otraclave" ? '<div class="last bad">Oficina cambió la clave de esta tienda. Toca "Configurar tienda" y escanea el QR nuevo.</div>'
+    : DIA_EST==="viejo" ? `<div class="last warn">Oficina todavía no sube el cíclico de hoy (el último es del ${esc(fechaCorta(DIA.fecha))}). Avisa a oficina y vuelve a intentar.</div><button class="sec sm" id="btnReintentar" style="margin-top:6px">Volver a buscar</button>`
+    : DIA_EST==="sinmueble" ? '<div class="last warn">Hoy no le toca mueble a esta tienda.</div><button class="sec sm" id="btnReintentar" style="margin-top:6px">Volver a buscar</button>'
+    : '<div class="last warn">No pude traer el cíclico de hoy (¿sin internet?).</div><button class="sec sm" id="btnReintentar" style="margin-top:6px">Volver a buscar</button>';
+  const b=$("btnReintentar"); if(b) b.onclick=refrescarDia;
 }
-function fechaCorta(f){ const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(f||""); return m?`${m[3]}/${m[2]}`:""; }
-function mostrarLista(){
-  const t=$("selTienda").value, m=$("inMueble").value.trim(), c=$("selConteo").value;
-  if(c==="1"){ $("ofiInfo").innerHTML=""; return; }
-  const of=listaOficina(t,m,c);
-  $("ofiInfo").innerHTML = of ? `<span class="chip">✓ Lista de oficina${OFI.fecha?" del "+esc(fechaCorta(OFI.fecha)):""}: ${of.l.length} artículos</span>`
-    : t===""||m==="" ? '<span class="mut">Elige tienda y mueble para traer la lista de oficina.</span>'
-    : OFI_EST==="buscando" ? '<span class="mut">Buscando la lista de oficina…</span>'
-    : OFI_EST==="otraclave" ? '<div class="last bad">Oficina cambió la clave de esta tienda. Toca "Configurar tienda" y escanea el QR nuevo.</div>'
-    : OFI_EST==="error" ? '<div class="last warn">No pude traer las listas de oficina (¿sin internet?). Intenta de nuevo en un momento.</div>'
-    : `<div class="last warn">Oficina todavía no publica la lista del ${c}º conteo para este mueble. Avisa a oficina o espera unos minutos.</div>`;
-}
-async function refrescarOficina(){ const t=$("selTienda").value; if($("selConteo").value==="1"||t==="") return mostrarLista(); OFI_EST="buscando"; mostrarLista(); await cargarOficina(t); mostrarLista(); }
-$("selConteo").addEventListener("change",refrescarOficina);
-$("selTienda").addEventListener("change",refrescarOficina);
-$("inMueble").addEventListener("input",mostrarLista);
+async function refrescarDia(){ const t=$("selTienda").value; if(t===""){ DIA_EST=""; $("ofiInfo").innerHTML=""; $("selMueble").innerHTML=""; return; } DIA_EST="buscando"; mostrarDia(); await cargarDia(t); mostrarDia(); }
+$("selTienda").addEventListener("change",refrescarDia);
+refrescarDia();
 $("inNombre").value = PREF.nombre || "";
 function nombreTienda(a){ const t=TIENDAS.find(x=>String(x[0])===String(a)); return t?t[1]:""; }
 
 function mostrar(v){ for(const id of ["vInicio","vConteo","vFin"]) $(id).classList.toggle("hidden",id!==v); window.scrollTo(0,0); }
 function hdr(){ $("hdrSub").textContent = S ? `${S.almacen} ${S.tienda} · Mueble ${S.mueble} · ${S.conteo}º conteo · ${S.contador}` : "Escanea con la cámara del celular"; }
 
-if(S){
+if(S&&S.conteo===3&&!S.contador) setTimeout(()=>{ abrirConteo(); pedirTercero(); },0);
+else if(S){
   $("cardCont").classList.remove("hidden");
   $("contInfo").textContent=`${S.tienda}, mueble ${S.mueble}, ${S.conteo}º conteo, ${Object.keys(S.items).length} artículos leídos.`;
 }
-$("btnCont").onclick=()=>{ abrirConteo(); };
+$("btnCont").onclick=()=>{ if(S&&S.fin) finalizar(); else abrirConteo(); };
 $("btnDescartar").onclick=()=>confirmar("¿Descartar el conteo sin terminar?","Se borrarán sus lecturas de este celular.","Descartar",()=>{ ls.del(LS); S=null; $("cardCont").classList.add("hidden"); });
-$("btnEmpezar").onclick=async()=>{
-  const t=$("selTienda").value, m=$("inMueble").value.trim(), c=$("selConteo").value, n=$("inNombre").value.trim();
-  if(t===""||m===""||!n){ $("inicioMsg").innerHTML='<div class="last bad">Llena tienda, mueble y tu nombre.</div>'; return; }
+$("btnEmpezar").onclick=()=>{
+  const t=$("selTienda").value, m=$("selMueble").value, n=$("inNombre").value.trim();
+  if(t===""||!m||!n){ $("inicioMsg").innerHTML='<div class="last bad">Elige tienda y mueble, y escribe tu nombre.</div>'; return; }
   $("inicioMsg").innerHTML="";
-  if(!CLAVES[t]){ $("inicioMsg").innerHTML='<div class="last bad">Esta tienda no está configurada en este celular.</div>'; return; }
-  let lista=[];
-  if(c!=="1"){ await cargarOficina(t); mostrarLista(); const of=listaOficina(t,m,c); if(of) lista=of.l;
-    if(!lista.length) return; }
+  const mu=DIA&&DIA.t===t&&DIA.muebles.find(x=>x.m===m); if(!mu) return;
   const go=()=>{
     PREF={t,nombre:n}; ls.set(LS_PREF,PREF);
-    S={almacen:Number(t),tienda:nombreTienda(t),mueble:String(Number(m)),conteo:Number(c),contador:n,
-       inicio:new Date().toISOString(),items:{},lecturas:[],pendientes:c==="1"?[]:lista};
+    S={almacen:Number(t),tienda:nombreTienda(t),mueble:m,conteo:1,contador:n,fechaDia:DIA.fecha,sis:Object.fromEntries(mu.a),
+       inicio:new Date().toISOString(),items:{},lecturas:[],pendientes:[],etapas:[]};
     save(); abrirConteo();
   };
   if(S) confirmar("Ya hay un conteo sin terminar","Si empiezas otro se borrará el anterior.","Empezar nuevo",go); else go();
@@ -487,24 +479,29 @@ async function apagarCam(){ try{ if(scanner&&camOn) await scanner.stop(); }catch
 let ARCHIVO=null;
 const pad=n=>String(n).padStart(2,"0");
 async function generarArchivo(){
-  const fin=new Date(); S.fin=fin.toISOString(); save();
-  const fecha=`${fin.getFullYear()}-${pad(fin.getMonth()+1)}-${pad(fin.getDate())}`, hora=`${pad(fin.getHours())}:${pad(fin.getMinutes())}`;
+  const fin=new Date(S.fin||Date.now());
+  const fecha=`${fin.getFullYear()}-${pad(fin.getMonth()+1)}-${pad(fin.getDate())}`;
+  const hm=iso=>{ const d=new Date(iso); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
   const H=["Fecha","Hora fin","Almacén","Tienda","Mueble","Conteo","Contador","Artículo","Código leído","Descripción","Total contado","Nota"];
-  const aoa=[H];
-  const filas=Object.values(S.items).map(i=>[i.art,i.leido||i.cb,i.desc,i.cant,i.desconocido?"Código no encontrado en catálogo":""]);
-  // 2º y 3º conteo: los artículos de la lista que no se encontraron van con cero
-  for(const a of (S.pendientes||[])) if(!S.items[a]){ const c=porArt[a]||{cb:"",desc:""}; filas.push([a,"",c.desc,0,"De la lista: no se encontró"]); }
-  for(const f of filas.sort((a,b)=>String(a[2]).localeCompare(String(b[2])))) aoa.push([fecha,hora,S.almacen,S.tienda,Number(S.mueble),S.conteo,S.contador,...f]);
-  const lec=[["Hora","Código","Artículo","Cantidad","Origen"],...S.lecturas.map(l=>{const d=new Date(l.h);return [`${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`,l.cb,l.art,l.cant,l.origen];})];
+  const aoa=[H], lec=[["Conteo","Hora","Código","Artículo","Cantidad","Origen"]];
+  const E=(S.etapas&&S.etapas.length)?S.etapas:[{conteo:S.conteo,contador:S.contador,items:S.items,lecturas:S.lecturas,pendientes:S.pendientes,fin:S.fin}];
+  for(const e of E){
+    const filas=Object.values(e.items).map(i=>[i.art,i.leido||i.cb,i.desc,i.cant,i.desconocido?"Código no encontrado en catálogo":""]);
+    // 2º y 3º conteo: los artículos de la lista que no se encontraron van con cero
+    for(const a of (e.pendientes||[])) if(!e.items[a]){ const c=porArt[a]||{cb:"",desc:""}; filas.push([a,"",c.desc,0,"De la lista: no se encontró"]); }
+    if(!filas.length) filas.push(["","","",0,"Sin lecturas"]);
+    for(const f of filas.sort((a,b)=>String(a[2]).localeCompare(String(b[2])))) aoa.push([fecha,hm(e.fin),S.almacen,S.tienda,Number(S.mueble),e.conteo,e.contador,...f]);
+    for(const l of e.lecturas){ const d=new Date(l.h); lec.push([e.conteo,`${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`,l.cb,l.art,l.cant,l.origen]); }
+  }
   const wb=XLSX.utils.book_new();
   const w1=XLSX.utils.aoa_to_sheet(aoa); w1["!cols"]=[11,7,7,16,7,7,14,12,16,40,9,24].map(w=>({wch:w}));
   XLSX.utils.book_append_sheet(wb,w1,"Conteo");
   XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(lec),"Lecturas");
-  const nom=`Conteo_${pad(S.almacen)}_${S.tienda.replace(/[^A-Z0-9Ñ]+/gi,"")}_M${pad(S.mueble)}_C${S.conteo}_${fecha}_${hora.replace(":","")}.xlsx`;
+  const nom=`Conteo_${pad(S.almacen)}_${S.tienda.replace(/[^A-Z0-9Ñ]+/gi,"")}_M${pad(S.mueble)}_C${E[E.length-1].conteo}_${fecha}_${hm(fin.toISOString()).replace(":","")}.cic`;
   const buf=XLSX.write(wb,{bookType:"xlsx",type:"array"});
   const cl=CLAVES[S.almacen]; if(!cl) throw new Error("sin clave");
   const env=await cifrar(cl,S.almacen,"conteo",new Uint8Array(buf));
-  ARCHIVO={nombre:nom.replace(/\.xlsx$/,".cic"),blob:new Blob([JSON.stringify(env)],{type:"application/octet-stream"})};
+  ARCHIVO={nombre:nom,blob:new Blob([JSON.stringify(env)],{type:"application/octet-stream"})};
   return ARCHIVO;
 }
 function bajar(){ const a=document.createElement("a"); a.href=URL.createObjectURL(ARCHIVO.blob); a.download=ARCHIVO.nombre; document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href); a.remove();},1000); }
@@ -515,23 +512,57 @@ async function compartir(){
   }
   bajar();
 }
+// Al terminar cada conteo el celular decide el siguiente: 2º (misma persona) y 3º (otra persona) solo de lo que tiene diferencia
+const contado=(items,a)=>items[a]?items[a].cant:0;
+function cerrarEtapa(){
+  S.etapas=S.etapas||[];
+  S.etapas.push({conteo:S.conteo,contador:S.contador,items:S.items,lecturas:S.lecturas,pendientes:S.pendientes,fin:new Date().toISOString()});
+  const base = S.conteo===1 ? Object.keys(S.sis||{}) : (S.pendientes||[]);
+  return base.filter(a=>contado(S.items,a)!==S.sis[a]);
+}
 $("btnTerminar").onclick=()=>{
   const n=Object.keys(S.items).length;
   const pend=(S.pendientes||[]).filter(a=>!S.items[a]).length;
-  const extra = pend ? `<br><br><b>${pend} artículos por recontar no tienen lecturas.</b> Si no encontraste piezas, se reportarán como cero.` : "";
-  confirmar("¿Terminar el conteo?",`${n} artículos leídos. Lo que no escaneaste se toma como cero piezas.${extra}`,"Terminar",async()=>{
+  const extra = pend ? `<br><br><b>${pend} artículos de la lista no tienen lecturas.</b> Si no encontraste piezas, se reportarán como cero.` : "";
+  confirmar(`¿Terminar el ${S.conteo}º conteo?`,`${n} artículos leídos. Lo que no escaneaste se toma como cero piezas.${extra}`,"Terminar",async()=>{
     await apagarCam();
-    try{ await generarArchivo(); }catch(e){ feedback("bad","No pude cifrar el archivo: esta tienda no está configurada en este celular. Toca Configurar tienda en la pantalla de inicio."); return; }
-    $("finInfo").innerHTML=`${esc(ARCHIVO.nombre)}<br>${n} artículos.`;
-    mostrar("vFin"); compartir();
+    const dif=cerrarEtapa();
+    if(!dif.length || S.conteo===3){ S.fin=new Date().toISOString(); save(); return finalizar(); }
+    if(S.conteo===1){
+      S.conteo=2; S.items={}; S.lecturas=[]; S.pendientes=dif; save();
+      modal(`<h3>2º conteo: ${dif.length} artículo${dif.length>1?"s":""}</h3><div class="mut">Estos artículos no coinciden con el sistema. Vuelve a contarlos con cuidado, revisando también la caja de trastienda del mueble.</div><button id="mSi" style="margin-top:14px">Empezar 2º conteo</button>`);
+      $("mSi").onclick=()=>{ cerrar(); abrirConteo(); };
+      return;
+    }
+    // 3er conteo: otra persona
+    S.conteo=3; S.items={}; S.lecturas=[]; S.pendientes=dif; S.contador=""; save();
+    pedirTercero();
   });
 };
+function pedirTercero(){
+  const primero=((S.etapas&&S.etapas[0])||{}).contador||"";
+  modal(`<h3>3er conteo: ${S.pendientes.length} artículo${S.pendientes.length>1?"s":""}</h3><div class="mut">Siguen con diferencia. <b>Pasa el celular a otra persona</b> para que los cuente.</div>
+    <label class="f">Nombre de quien hace el 3er conteo</label><input id="mNom" autocomplete="off"><div id="mMsg"></div>
+    <button id="mSi" style="margin-top:14px">Empezar 3er conteo</button>`);
+  const ok=()=>{ const v=$("mNom").value.trim();
+    if(!v){ $("mMsg").innerHTML='<div class="last bad">Escribe el nombre.</div>'; return; }
+    if(v.toLowerCase()===primero.toLowerCase()){ $("mMsg").innerHTML='<div class="last bad">El 3er conteo lo hace otra persona.</div>'; return; }
+    S.contador=v; save(); cerrar(); abrirConteo(); };
+  $("mSi").onclick=ok; $("mNom").onkeydown=e=>{ if(e.key==="Enter") ok(); };
+}
+async function finalizar(){
+  try{ await generarArchivo(); }catch(e){ feedback("bad","No pude cifrar el archivo: esta tienda no está configurada en este celular."); return; }
+  const E=S.etapas||[];
+  const res=E.map(e=>{ const base=e.conteo===1?Object.keys(S.sis||{}):e.pendientes; const d=base.filter(a=>contado(e.items,a)!==S.sis[a]).length;
+    return `${e.conteo}º conteo (${esc(e.contador)}): ${e.conteo===1?Object.keys(e.items).length+" artículos leídos, ":base.length+" recontados, "}${d?`<b>${d} con diferencia</b>`:"todo cuadra"}`; });
+  $("finInfo").innerHTML=`${res.join("<br>")}<br><br>${esc(ARCHIVO.nombre)}`;
+  hdr(); mostrar("vFin"); compartir();
+}
 $("btnCompartir").onclick=compartir;
 $("btnBajar").onclick=bajar;
 $("btnOneDrive").onclick=()=>{ if(ONEDRIVE_URL && !ONEDRIVE_URL.startsWith("/*")) window.open(ONEDRIVE_URL,"_blank"); else feedback("warn","Falta configurar la liga de OneDrive."); };
 $("btnOneDrive").classList.toggle("hidden", !ONEDRIVE_URL || ONEDRIVE_URL.startsWith("/*"));
-$("btnVolver").onclick=()=>abrirConteo();
-$("btnNuevo").onclick=()=>confirmar("¿Cerrar este conteo?","Asegúrate de haber enviado el archivo. Se borrarán las lecturas de este celular.","Cerrar",()=>{ ls.del(LS); S=null; $("cardCont").classList.add("hidden"); hdr(); mostrar("vInicio"); });
+$("btnNuevo").onclick=()=>confirmar("¿Cerrar este conteo?","Asegúrate de haber enviado el archivo a oficina. Se borrarán las lecturas de este celular.","Cerrar",()=>{ ls.del(LS); S=null; $("cardCont").classList.add("hidden"); hdr(); mostrar("vInicio"); });
 
 // Guardar la página en el celular para que abra sin internet (solo cuando se publica en https)
 if("serviceWorker" in navigator && location.protocol==="https:"){ navigator.serviceWorker.register("sw.js").catch(()=>{}); }
