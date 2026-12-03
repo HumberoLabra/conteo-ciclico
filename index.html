@@ -2,10 +2,17 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob: mediastream:; worker-src blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src blob: mediastream:; worker-src 'self' blob:; manifest-src 'self'; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <meta name="theme-color" content="#14365c">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icono-192.png">
+<link rel="apple-touch-icon" href="icono-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Conteo">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <title>Conteo Cíclico</title>
 <style>
 :root{--bg:#f3f5f8;--card:#fff;--ink:#1d2330;--mut:#5f6b7a;--line:#dde2e8;--acc:#0b6bcb;--ok:#1f7a3f;--warn:#b25e00;--bad:#b3261e;--tras:#6a3fb5}
@@ -384,6 +391,8 @@ $("btnOneDrive").classList.toggle("hidden", !ONEDRIVE_URL || ONEDRIVE_URL.starts
 $("btnVolver").onclick=()=>abrirConteo();
 $("btnNuevo").onclick=()=>confirmar("¿Cerrar este conteo?","Asegúrate de haber enviado el archivo. Se borrarán las lecturas de este celular.","Cerrar",()=>{ ls.del(LS); S=null; $("cardCont").classList.add("hidden"); hdr(); mostrar("vInicio"); });
 
+// Guardar la página en el celular para que abra sin internet (solo cuando se publica en https)
+if("serviceWorker" in navigator && location.protocol==="https:"){ navigator.serviceWorker.register("sw.js").catch(()=>{}); }
 hdr();
 if(S && S.fin){ /* conteo terminado pero no cerrado */ }
 </script>
